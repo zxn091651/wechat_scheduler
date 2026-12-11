@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>微信定时发送</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<canvas id="flow" aria-hidden="true"></canvas>
+
+<header class="toolbar">
+  <div class="brand">定时发送</div>
+  <div class="pill" id="wxStatus" role="status"><i class="dot"></i><span>正在检测微信…</span></div>
+  <div class="spacer"></div>
+  <label class="switch" title="鼠标划过空白处会带出墨迹，点击空白处绽放">
+    <span>流动背景</span>
+    <input type="checkbox" id="flowSwitch" checked><i></i>
+  </label>
+  <label class="switch" title="有待发送任务时，阻止电脑自动进入睡眠（锁屏后仍无法发送）">
+    <span>保持电脑唤醒</span>
+    <input type="checkbox" id="keepAwake" checked><i></i>
+  </label>
+</header>
+
+<main>
+  <section class="composer" aria-labelledby="composerTitle">
+    <div class="pane-scroll" id="composerScroll">
+      <div class="pane-title">
+        <h1 id="composerTitle">新消息</h1>
+        <button class="link" id="resetForm" hidden>放弃修改</button>
+      </div>
+
+      <div class="field" id="fieldTo">
+        <div class="field-label">收件人</div>
+        <div class="card tokenfield" id="tokenfield">
+          <div class="chips" id="chips"></div>
+          <input id="contactInput" type="text" autocomplete="off" spellcheck="false"
+                 role="combobox" aria-expanded="false" aria-controls="popover" aria-label="搜索联系人">
+        </div>
+        <div class="popover" id="popover" role="listbox" aria-multiselectable="true"></div>
+        <div class="field-foot">
+          <span id="contactsMeta"></span>
+          <button class="link" id="testContact">发给「文件传输助手」试一试</button>
+        </div>
+      </div>
+
+      <div class="field" id="fieldContent">
+        <div class="field-label">内容</div>
+        <div class="card">
+          <textarea id="message" rows="4" placeholder="想说点什么…" aria-label="文字内容"></textarea>
+          <div class="attachments" id="attachments"></div>
+          <div class="attach-bar">
+            <button class="btn subtle" id="addFiles"><svg viewBox="0 0 24 24"><path d="M21 11.5 12.5 20a5 5 0 0 1-7-7l9-9a3.3 3.3 0 0 1 4.7 4.7l-9 9a1.7 1.7 0 0 1-2.4-2.4l8.3-8.3"/></svg>添加文件或图片</button>
+            <span>也可以直接拖进窗口</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="field" id="fieldTime">
+        <div class="field-label">什么时候发</div>
+        <div class="card pad">
+          <div class="presets" id="presets"></div>
+          <div class="row">
+            <input type="datetime-local" id="when" aria-label="发送时间">
+            <div class="segmented" id="repeat" role="radiogroup" aria-label="重复">
+              <button role="radio" data-value="仅一次">仅一次</button>
+              <button role="radio" data-value="每天">每天</button>
+            </div>
+          </div>
+          <div class="preview" id="whenPreview"></div>
+        </div>
+      </div>
+    </div>
+
+    <footer class="composer-foot">
+      <div class="missing" id="missing" aria-live="polite"></div>
+      <button class="btn primary" id="submit">安排发送</button>
+    </footer>
+  </section>
+
+  <section class="queue" aria-label="任务列表">
+    <div class="pane-scroll" id="queueScroll">
+      <div class="queue-head">
+        <div class="segmented" id="tabs" role="radiogroup" aria-label="任务分类">
+          <button role="radio" data-value="pending">待发送 <b id="pendingCount"></b></button>
+          <button role="radio" data-value="history">记录</button>
+        </div>
+        <button class="link" id="clearHistory" hidden>清空记录</button>
+      </div>
+      <div id="list" aria-live="polite"></div>
+    </div>
+  </section>
+</main>
+
+<div class="overlay" id="countdown" hidden>
+  <div class="scrim"></div>
+  <div class="sheet" role="alertdialog" aria-labelledby="cdTitle" aria-describedby="cdSub">
+    <div class="ring">
+      <svg viewBox="0 0 100 100"><circle class="track" cx="50" cy="50" r="45"/><circle class="bar" id="ringBar" cx="50" cy="50" r="45"/></svg>
+      <strong id="cdSeconds">10</strong>
+    </div>
+    <h2 id="cdTitle"></h2>
+    <p id="cdSub">发送在后台进行，不会打断你手上的事。</p>
+    <div class="sheet-actions">
+      <button class="btn secondary" data-countdown="cancel">取消这次</button>
+      <button class="btn secondary" data-countdown="postpone">推迟 5 分钟</button>
+      <button class="btn primary" data-countdown="now">立即发送</button>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="closeSheet" hidden>
+  <div class="scrim"></div>
+  <div class="sheet" role="alertdialog" aria-labelledby="closeTitle">
+    <h2 id="closeTitle">还有消息没发出去</h2>
+    <p>退出程序后，定时任务不会发送。最小化可以让它继续在后台等待。</p>
+    <div class="sheet-actions">
+      <button class="btn secondary danger" data-close="quit">仍然退出</button>
+      <button class="btn secondary" data-close="stay">取消</button>
+      <button class="btn primary" data-close="minimize">最小化</button>
+    </div>
+  </div>
+</div>
+
+<div class="banner" id="sendingBanner" hidden role="status"><i class="spinner"></i><span></span></div>
+<div class="toast" id="toast" role="status" hidden><span></span><button class="link" hidden>撤销</button></div>
+<div class="dropzone" id="dropzone" hidden><div>松手即可添加附件</div></div>
+
+<script src="fluid.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

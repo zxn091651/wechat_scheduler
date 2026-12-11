@@ -1,0 +1,5 @@
+pywin32>=306,<312
+uiautomation>=2.0.29,<3
+pywebview>=6,<7
+pypinyin>=0.50,<1
+pillow>=10,<13
