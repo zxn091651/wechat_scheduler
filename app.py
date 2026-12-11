@@ -33,6 +33,7 @@ RESOURCES = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
 COUNTDOWN = 10          # 发送前留给用户反悔的秒数
 POSTPONE_MINUTES = 5
 HISTORY_LIMIT = 100
+PASTE_ATTEMPTS = 3
 OFFSCREEN = -20000       # 读取托盘里的微信时，把窗口临时放到这个看不见的位置
 
 
@@ -274,8 +275,11 @@ def tap_key(hwnd, key):
     win32gui.PostMessage(hwnd, win32con.WM_KEYUP, key, 1 | scan << 16 | 3 << 30)
 
 
-def paste(hwnd):
-    """只让微信那个线程认为 Ctrl 按着，不影响用户真实的键盘。"""
+def paste(hwnd, arrived, seconds):
+    """只让微信那个线程认为 Ctrl 按着，不影响用户真实的键盘。
+
+    微信卡顿时很晚才处理按键，所以要等内容出现（arrived）或超时才松开 Ctrl。
+    """
     user32 = ctypes.windll.user32
     theirs = win32process.GetWindowThreadProcessId(hwnd)[0]
     mine = win32api.GetCurrentThreadId()
@@ -288,6 +292,7 @@ def paste(hwnd):
     try:
         tap_key(hwnd, ord('V'))
         time.sleep(0.5)
+        wait_until(arrived, seconds)
     finally:
         user32.SetKeyboardState(before)
         if attached:
@@ -330,6 +335,16 @@ def wait_until(condition, seconds=3.0):
             return False
         time.sleep(0.15)
     return True
+
+
+def describe_input(value):
+    """发送失败时写进状态里，说明输入框里实际是什么。"""
+    files = value.count('\ufffc')
+    text = value.replace('\ufffc', '')
+    parts = [f'{files} 个附件'] if files else []
+    if text:
+        parts.append(f'{len(text)} 个字“{text[:20]}{"…" if len(text) > 20 else ""}”')
+    return '、'.join(parts) or '空的'
 
 
 def clear_input(hwnd, edit):
@@ -417,8 +432,9 @@ def send_task(contact, text, paths):
         def submit(ready):
             give_back_if_wanted()
             if not wait_until(ready, 6):
+                found = describe_input(typed(chat))
                 clear_input(hwnd, chat)
-                raise RuntimeError('输入框里的内容和要发的不一致，未发送')
+                raise RuntimeError(f'输入框里的内容和要发的不一致（实际是{found}），未发送')
             if not root.EditControl(Name=contact, searchDepth=15).Exists(0.5, 0.1):
                 raise RuntimeError('发送前聊天对象变了，未发送')
             tap_key(hwnd, win32con.VK_RETURN)
@@ -426,21 +442,34 @@ def send_task(contact, text, paths):
                 clear_input(hwnd, chat)
                 raise RuntimeError('微信没有接收回车，未发送（请确认发送快捷键是 Enter）')
 
-        if text:
-            if '@' in text:         # 逐字输入 @ 会弹出群成员列表，改用粘贴
+        def paste_until(load, ready, seconds):
+            """粘贴到内容对得上为止。这时还没按回车，清空重来不会发重。"""
+            for _ in range(PASTE_ATTEMPTS):
+                give_back_if_wanted()
                 with borrowed_clipboard():
-                    clipboard_text(text)
-                    paste(hwnd)
+                    load()
+                    paste(hwnd, ready, seconds)
+                if ready():
+                    return
+                found = describe_input(typed(chat))
+                clear_input(hwnd, chat)
+            raise RuntimeError(f'粘贴了 {PASTE_ATTEMPTS} 次都不对（最后一次输入框里是{found}），未发送')
+
+        if text:
+            ready = lambda: typed(chat) == text
+            if '@' in text:         # 逐字输入 @ 会弹出群成员列表，改用粘贴
+                paste_until(lambda: clipboard_text(text), ready, 5)
             else:
                 type_text(hwnd, text)
-            submit(lambda: typed(chat) == text)
+            submit(ready)
         if paths:
             try:
-                with borrowed_clipboard():
-                    clipboard_files([os.path.normpath(p) for p in paths])
-                    paste(hwnd)
-                    # 每个附件在输入框里占一个占位符
-                    submit(lambda: typed(chat).count('\ufffc') == len(paths))
+                # 每个附件在输入框里占一个占位符
+                ready = lambda: typed(chat).count('\ufffc') == len(paths)
+                size = sum(os.path.getsize(p) for p in paths)
+                seconds = min(30, 5 + size // (10 * 1024 * 1024))      # 附件越大，等得越久
+                paste_until(lambda: clipboard_files([os.path.normpath(p) for p in paths]), ready, seconds)
+                submit(ready)
             except RuntimeError as exc:
                 raise RuntimeError(('文字已发出，但附件失败：' if text else '') + str(exc)) from exc
 
